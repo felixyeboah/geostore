@@ -9,18 +9,16 @@ import {
 } from "@repo/database";
 import { logger } from "@repo/logs";
 import { sendEmail } from "@repo/mail";
-import { verifyReevitWebhook } from "@repo/payments";
+import { normalizeReevitEvent, verifyReevitWebhook } from "@repo/payments";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
-const eventSchema = z.object({
-	id: z.string().min(1),
-	type: z.string().min(1),
-});
 const paymentDataSchema = z.object({
 	id: z.string().min(1),
 	metadata: z.object({ order_id: z.string().min(1).optional() }).optional(),
 });
+// Outcomes as `normalizeReevitEvent` names them. Reevit itself reports a
+// payment's result as `payment.updated` with the outcome in `data.status`.
 const handledEvents = new Set([
 	"payment.succeeded",
 	"payment.failed",
@@ -67,11 +65,10 @@ export async function POST(request: Request) {
 		return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
 	}
 	const payload = z.record(z.string(), z.json()).safeParse(body);
-	const envelope = eventSchema.safeParse(body);
-	if (!payload.success || !envelope.success) {
+	const event = normalizeReevitEvent(body);
+	if (!payload.success || !event) {
 		return NextResponse.json({ error: "Invalid event" }, { status: 400 });
 	}
-	const event = envelope.data;
 	const payment = paymentDataSchema.safeParse(payload.data.data);
 	if (handledEvents.has(event.type) && !payment.success) {
 		return NextResponse.json(

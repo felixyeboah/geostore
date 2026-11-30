@@ -2,10 +2,14 @@ export * from "./lib/customer";
 export * from "./lib/plans";
 export * from "./lib/provider-price-ids";
 export type {
+	ReevitEvent,
 	ReevitVerificationFailure,
 	ReevitVerificationResult,
 } from "./lib/reevit-webhook";
-export { verifyReevitWebhook } from "./lib/reevit-webhook";
+export {
+	normalizeReevitEvent,
+	verifyReevitWebhook,
+} from "./lib/reevit-webhook";
 export type {
 	StorePaymentMethod,
 	StorePaymentProvider,

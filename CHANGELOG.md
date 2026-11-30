@@ -37,6 +37,7 @@
 
 ### Fixed
 
+- Reevit webhooks are accepted again. The handler rejected every real delivery: it read the RFC 3339 `signature_timestamp` as a number of seconds, required `id` and `type` fields Reevit does not send (it sends `delivery_id` and `event`), and waited for `payment.succeeded` when Reevit reports outcomes as `payment.updated` with `data.status`. Paid, failed, canceled, expired and refunded payments now update their order.
 - Added the admin Cloudflare deployment and storefront redirects for admin and login routes; authentication uses the SQLite Prisma adapter that matches the shared database.
 
 - Selected option photos follow the product into the bag, confirmation toast and saved order; checkout rejects missing required variant choices.
