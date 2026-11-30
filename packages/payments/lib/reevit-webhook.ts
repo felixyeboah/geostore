@@ -14,10 +14,23 @@
  *
  * The signature covers the raw bytes, so the body must not be parsed and
  * re-serialised before verifying — key order and whitespace have to match.
+ *
+ * The signed body is this envelope (Reevit API version 2026-03-05):
+ *   {
+ *     "event": "payment.updated",          // the event name; there is no `type`
+ *     "delivery_id": "…",                  // stable across retries; there is no `id`
+ *     "attempt": 1,
+ *     "signature_timestamp": "2026-11-30T10:36:57Z",  // RFC 3339, not seconds
+ *     "data": { "id": "…", "status": "succeeded", "metadata": { … } }
+ *   }
+ * A payment's outcome arrives as `payment.updated` with the result in
+ * `data.status`. Reevit has no `payment.succeeded` or `payment.failed` event.
  */
 
 const SIGNATURE_PREFIX = "sha256=";
 const DEFAULT_TOLERANCE_SECONDS = 300;
+const RFC_3339 =
+	/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 
 export type ReevitVerificationFailure = "malformed" | "signature" | "stale";
 
@@ -80,10 +93,93 @@ function readTimestampSeconds(rawBody: string): number | null {
 
 	const value = (parsed as { signature_timestamp?: unknown })
 		.signature_timestamp;
-	const seconds =
-		typeof value === "number" ? value : Number.parseInt(String(value), 10);
 
-	return Number.isFinite(seconds) ? seconds : null;
+	if (typeof value === "number") {
+		return Number.isFinite(value) ? value : null;
+	}
+
+	// Reevit sends an RFC 3339 string. Only that exact shape is read as a date:
+	// `Date.parse` alone would accept "2026" as a whole year, and `parseInt`
+	// would read the year off the front of a real timestamp.
+	if (typeof value !== "string" || !RFC_3339.test(value)) {
+		return null;
+	}
+
+	const milliseconds = Date.parse(value);
+
+	return Number.isFinite(milliseconds) ? milliseconds / 1000 : null;
+}
+
+/** A delivery reduced to what the webhook route acts on. */
+export interface ReevitEvent {
+	/** `delivery_id`: the same for every retry of one delivery. */
+	id: string;
+	/** The outcome in this app's vocabulary; see `normalizeReevitEvent`. */
+	type: string;
+}
+
+/**
+ * What a payment's `data.status` means for the order it pays for.
+ *
+ * `refunded` is here for a provider that reports the refund as a status change
+ * on the payment. Reevit's own refund event is `refund.succeeded`, whose data
+ * is the refund (`payment_id`, no order metadata); the route does not act on
+ * it yet.
+ */
+const OUTCOME_BY_STATUS: Record<string, string> = {
+	succeeded: "payment.succeeded",
+	failed: "payment.failed",
+	canceled: "payment.canceled",
+	expired: "payment.failed",
+	refunded: "payment.refunded",
+};
+
+/** Events that are an outcome by name, whatever `data.status` says. */
+const OUTCOME_BY_EVENT: Record<string, string> = {
+	"payment.canceled": "payment.canceled",
+	"payment.expired": "payment.failed",
+};
+
+/**
+ * Reads a verified Reevit envelope into the id and outcome the route needs.
+ *
+ * Reevit reports most status changes as `payment.updated`, so the outcome is
+ * taken from `data.status`. Cancellation and expiry arrive as their own
+ * events, `payment.canceled` and `payment.expired`, and the endpoint has to be
+ * subscribed to all three. A status that settles nothing for an order
+ * (`pending`, `requires_action`, `partially_refunded`, …) keeps the name
+ * `payment.updated`, which the route acknowledges and ignores.
+ *
+ * Returns null when the body is not an envelope at all.
+ */
+export function normalizeReevitEvent(body: unknown): ReevitEvent | null {
+	if (typeof body !== "object" || body === null || Array.isArray(body)) {
+		return null;
+	}
+
+	const { delivery_id: id, event, data } = body as Record<string, unknown>;
+
+	if (typeof id !== "string" || !id || typeof event !== "string" || !event) {
+		return null;
+	}
+
+	const byEvent = OUTCOME_BY_EVENT[event];
+	if (byEvent) {
+		return { id, type: byEvent };
+	}
+
+	if (event === "payment.updated") {
+		const status =
+			typeof data === "object" && data !== null
+				? (data as { status?: unknown }).status
+				: undefined;
+		const outcome =
+			typeof status === "string" ? OUTCOME_BY_STATUS[status] : undefined;
+
+		return { id, type: outcome ?? event };
+	}
+
+	return { id, type: event };
 }
 
 export async function verifyReevitWebhook(
