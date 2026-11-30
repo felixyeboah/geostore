@@ -118,7 +118,14 @@ export interface ReevitEvent {
 	type: string;
 }
 
-/** What a payment's `data.status` means for the order it pays for. */
+/**
+ * What a payment's `data.status` means for the order it pays for.
+ *
+ * `refunded` is here for a provider that reports the refund as a status change
+ * on the payment. Reevit's own refund event is `refund.succeeded`, whose data
+ * is the refund (`payment_id`, no order metadata); the route does not act on
+ * it yet.
+ */
 const OUTCOME_BY_STATUS: Record<string, string> = {
 	succeeded: "payment.succeeded",
 	failed: "payment.failed",
@@ -136,8 +143,10 @@ const OUTCOME_BY_EVENT: Record<string, string> = {
 /**
  * Reads a verified Reevit envelope into the id and outcome the route needs.
  *
- * Reevit reports every status change as `payment.updated`, so the outcome is
- * taken from `data.status`. A status that settles nothing for an order
+ * Reevit reports most status changes as `payment.updated`, so the outcome is
+ * taken from `data.status`. Cancellation and expiry arrive as their own
+ * events, `payment.canceled` and `payment.expired`, and the endpoint has to be
+ * subscribed to all three. A status that settles nothing for an order
  * (`pending`, `requires_action`, `partially_refunded`, …) keeps the name
  * `payment.updated`, which the route acknowledges and ignores.
  *
